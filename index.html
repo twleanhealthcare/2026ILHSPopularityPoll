@@ -57,9 +57,7 @@
     }
   </style>
 
-  <!-- ========================================== -->
   <!-- 安全防護區塊：防 F12 / 右鍵 / 快捷鍵 / 控制台 -->
-  <!-- ========================================== -->
   <script>
     document.addEventListener('contextmenu', function (e) {
       e.preventDefault();
@@ -170,7 +168,7 @@
               <span>注意事項及規則</span>
             </div>
             <ul class="text-wabi-muted pl-6 space-y-1 list-disc list-outside">
-              <li>同一 Email 僅限投一次。</li>
+              <li>同一裝置與 Email 僅限投一次（系統已啟用防重複與異常信箱偵測）。</li>
               <li>口頭發表與海報發表需各投 1 票。</li>
               <li>獲獎者須出席最後頒獎（或代理人出席），未出席則不予頒發亦不遞補。</li>
             </ul>
@@ -446,9 +444,9 @@
             <div>
               <h3 class="text-sm font-serif font-bold text-wabi-indigo flex items-center gap-1.5">
                 <i data-lucide="list" class="w-4 h-4"></i>
-                <span>投票歷史紀錄與鎖定名冊</span>
+                <span>投票歷史紀錄與裝置鎖定名冊</span>
               </h3>
-              <p class="text-[11px] text-wabi-muted mt-0.5">點選「個別解鎖」可同步解除該 Email 鎖定並自雲端扣回對應票數。</p>
+              <p class="text-[11px] text-wabi-muted mt-0.5">點選「個別解鎖」可同步解除該 Email 與其裝置指紋之鎖定並自雲端扣回票數。</p>
             </div>
             
             <div class="flex items-center gap-2">
@@ -475,7 +473,7 @@
                   <th class="px-4 py-3">Email</th>
                   <th class="px-4 py-3">口頭投票</th>
                   <th class="px-4 py-3">海報投票</th>
-                  <th class="px-4 py-3">鎖定 IP</th>
+                  <th class="px-4 py-3">裝置指紋 ID</th>
                   <th class="px-4 py-3 text-center">操作管理</th>
                 </tr>
               </thead>
@@ -571,7 +569,7 @@
   <!-- =============================== -->
   <script>
     // Google Apps Script 部署網址
-    const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbxFpYqLpnMoUFySWxT5nLkQqoYrmGF4jep8l4fUDXnQnQSohCUWN1qmnGnrN8uzHmGG/exec";
+    const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbyM7bsfjFei6jS4yfMsJK0mp3QGIOBFKXpMMFDeoICYeMCaKIAPbi8Hk8pqPgqMiMRf/exec";
 
     // 全域狀態
     const APP_STATE = {
@@ -582,6 +580,8 @@
       voteStartTime: '',
       voteEndTime: '',
       serverTime: null,
+
+      deviceId: 'UNKNOWN',
 
       selectedOral: null,
       selectedPoster: null,
@@ -597,8 +597,46 @@
     let pendingConfirmAction = null;
     let pendingModalCallback = null;
 
+    // 產生瀏覽器硬體與渲染指紋（取代鎖 IP，區分同內網下的不同電腦）
+    function generateDeviceFingerprint() {
+      try {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext('2d');
+        ctx.textBaseline = 'top';
+        ctx.font = '14px "Arial"';
+        ctx.fillStyle = '#f60';
+        ctx.fillRect(125, 1, 62, 20);
+        ctx.fillStyle = '#069';
+        ctx.fillText('LeanSummit2026', 2, 15);
+        const canvasData = canvas.toDataURL();
+
+        const rawFingerprint = [
+          navigator.userAgent,
+          navigator.language,
+          screen.width + 'x' + screen.height + 'x' + screen.colorDepth,
+          new Date().getTimezoneOffset(),
+          navigator.hardwareConcurrency || 'unknown',
+          canvasData.slice(-50)
+        ].join('|');
+
+        // 簡易雜湊運算產生 12 碼裝置識別碼
+        let hash = 0;
+        for (let i = 0; i < rawFingerprint.length; i++) {
+          const char = rawFingerprint.charCodeAt(i);
+          hash = ((hash << 5) - hash) + char;
+          hash = hash & hash;
+        }
+        const fp = 'DEV-' + Math.abs(hash).toString(16).toUpperCase().padStart(8, '0');
+        localStorage.setItem('lean_device_fp', fp);
+        return fp;
+      } catch (e) {
+        return localStorage.getItem('lean_device_fp') || 'UNKNOWN';
+      }
+    }
+
     window.addEventListener('DOMContentLoaded', async () => {
       lucide.createIcons();
+      APP_STATE.deviceId = generateDeviceFingerprint();
       await fetchCloudData();
       renderVotingCards();
       renderResults();
@@ -606,14 +644,11 @@
       checkVotingTimeSchedule();
     });
 
-    // 格式化時間：將 ISO 或 datetime-local 轉為 YYYY/MM/DD HH:mm
     function formatVoteTime(dtStr) {
       if (!dtStr) return '';
-      
       if (typeof dtStr === 'string' && dtStr.includes('/') && dtStr.includes(':')) {
         return dtStr;
       }
-
       const d = new Date(dtStr);
       if (!isNaN(d.getTime())) {
         const yyyy = d.getFullYear();
@@ -623,14 +658,12 @@
         const min = String(d.getMinutes()).padStart(2, '0');
         return `${yyyy}/${mm}/${dd} ${hh}:${min}`;
       }
-
       if (typeof dtStr === 'string' && dtStr.includes('T')) {
         const parts = dtStr.split('T');
         const dateFormatted = parts[0].replace(/-/g, '/');
         const timeFormatted = parts[1].substring(0, 5);
         return `${dateFormatted} ${timeFormatted}`;
       }
-
       return String(dtStr);
     }
 
@@ -676,16 +709,20 @@
             item.votes = posterCounts[item.code] || 0;
           });
 
+          // 檢查此裝置指紋或輸入之 Email 是否已投過票
           const currentEmail = document.getElementById('voterEmail')?.value.trim().toLowerCase();
-          if (currentEmail) {
-            const myRecord = APP_STATE.votedRecords.find(r => r.email === currentEmail);
-            if (myRecord) {
-              APP_STATE.hasVoted = true;
-              APP_STATE.myVotedRecord = myRecord;
-            } else {
-              APP_STATE.hasVoted = false;
-              APP_STATE.myVotedRecord = null;
+          const deviceRecord = APP_STATE.votedRecords.find(r => r.deviceId && r.deviceId === APP_STATE.deviceId);
+          const emailRecord = currentEmail ? APP_STATE.votedRecords.find(r => r.email === currentEmail) : null;
+
+          if (deviceRecord || emailRecord) {
+            APP_STATE.hasVoted = true;
+            APP_STATE.myVotedRecord = deviceRecord || emailRecord;
+            if (deviceRecord && document.getElementById('voterEmail') && !currentEmail) {
+              document.getElementById('voterEmail').value = deviceRecord.email;
             }
+          } else {
+            APP_STATE.hasVoted = false;
+            APP_STATE.myVotedRecord = null;
           }
         }
       } catch (err) {
@@ -752,7 +789,7 @@
 
       if (APP_STATE.hasVoted) {
         submitBtn.disabled = true;
-        submitBtn.innerHTML = `<span>已完成投票</span>`;
+        submitBtn.innerHTML = `<span>此裝置已完成投票</span>`;
 
         if (isTimeOpen) {
           modifyBtn.classList.remove('hidden');
@@ -765,7 +802,7 @@
         if (summaryBox) {
           summaryBox.classList.remove('hidden');
           summaryBox.classList.add('flex');
-          summaryText.textContent = `此 Email 已完成投票 (口頭：${APP_STATE.myVotedRecord?.oralVote} / 海報：${APP_STATE.myVotedRecord?.posterVote})`;
+          summaryText.textContent = `已完成投票 (${APP_STATE.myVotedRecord?.email} | 口頭：${APP_STATE.myVotedRecord?.oralVote} / 海報：${APP_STATE.myVotedRecord?.posterVote})`;
         }
       } else if (!isTimeOpen) {
         submitBtn.disabled = true;
@@ -822,6 +859,17 @@
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
       const val = emailInput.value.trim().toLowerCase();
+
+      // 若裝置本身已投過票，維持鎖定狀態
+      const deviceRecord = APP_STATE.votedRecords.find(r => r.deviceId && r.deviceId === APP_STATE.deviceId);
+      if (deviceRecord) {
+        feedback.textContent = "✕ 此裝置已完成投票，無法更換其他信箱重複投票";
+        feedback.className = "text-[11px] text-wabi-vermilion font-semibold mt-1";
+        APP_STATE.hasVoted = true;
+        APP_STATE.myVotedRecord = deviceRecord;
+        checkVotingTimeSchedule();
+        return false;
+      }
 
       if (!val) {
         feedback.textContent = "請輸入正確 Email 格式，送出後即記錄於雲端庫";
@@ -907,7 +955,7 @@
       const submitBtn = document.getElementById('submitVoteBtn');
 
       if (!validateEmailFormat()) {
-        showModal('Email 驗證未通過', '請填寫正確且尚未投票的電子信箱 (例: name@hospital.org.tw)！', 'alert');
+        showModal('驗證未通過', '請填寫正確且尚未投票的電子信箱，並確認此裝置尚未投票！', 'alert');
         return;
       }
 
@@ -923,18 +971,13 @@
 
       const email = document.getElementById('voterEmail').value.trim().toLowerCase();
 
-      if (APP_STATE.votedRecords.some(r => r.email === email)) {
-        showModal('無法重複投票', `此 Email (${email}) 已有投票記錄！`, 'error');
-        return;
-      }
-
       submitBtn.disabled = true;
       submitBtn.innerHTML = `
         <svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white inline-block" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
           <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
           <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
         </svg>
-        <span>處理中，請稍候...</span>
+        <span>系統驗證與寫入中...</span>
       `;
 
       const now = new Date();
@@ -945,7 +988,7 @@
         email: email,
         oralVote: APP_STATE.selectedOral || '無',
         posterVote: APP_STATE.selectedPoster || '無',
-        ip: 'N/A'
+        deviceId: APP_STATE.deviceId
       };
 
       try {
@@ -956,14 +999,20 @@
         });
         const resData = await response.json();
         
+        // 若後端相似信箱演算法或裝置指紋攔截，顯示具體拒絕原因並中止
         if (resData && resData.status === 'error') {
-          showModal('投票失敗', resData.message || '無法寫入投票，可能非開放時間！', 'error');
+          showModal('投票未通過驗證', resData.message || '系統偵測到異常投票行為，已自動攔截！', 'error');
           submitBtn.disabled = false;
           submitBtn.innerHTML = `<span>確認並送出投票</span><i data-lucide="arrow-right" class="w-4 h-4 group-hover:translate-x-1 transition-transform"></i>`;
+          lucide.createIcons();
           return;
         }
       } catch (err) {
-        console.warn("雲端發送背景處理中。", err);
+        showModal('連線異常', '無法連線至驗證伺服器，請稍後再試。', 'error');
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = `<span>確認並送出投票</span><i data-lucide="arrow-right" class="w-4 h-4 group-hover:translate-x-1 transition-transform"></i>`;
+        lucide.createIcons();
+        return;
       }
 
       APP_STATE.hasVoted = true;
@@ -1482,7 +1531,7 @@
             <td class="px-4 py-2.5 text-gray-600">${r.email}</td>
             <td class="px-4 py-2.5 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 font-bold border border-blue-200">${r.oralVote}</span></td>
             <td class="px-4 py-2.5 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">${r.posterVote}</span></td>
-            <td class="px-4 py-2.5 font-mono text-gray-500 whitespace-nowrap">${r.ip || 'N/A'}</td>
+            <td class="px-4 py-2.5 font-mono text-gray-500 whitespace-nowrap">${r.deviceId || 'UNKNOWN'}</td>
             <td class="px-4 py-2.5 text-center whitespace-nowrap">
               <button 
                 type="button"
@@ -1506,7 +1555,7 @@
 
       showConfirmModal(
         '確認個別解除鎖定此筆資料？',
-        `將執行以下動作：\n1. 解鎖 Email：【${record.email}】\n2. 自雲端扣除口頭【${record.oralVote}】與海報【${record.posterVote}】各 1 票。\n3. 刪除該筆投票紀錄並允許其重新投票。`,
+        `將執行以下動作：\n1. 解鎖 Email：【${record.email}】與裝置指紋【${record.deviceId || 'UNKNOWN'}】\n2. 自雲端扣除口頭【${record.oralVote}】與海報【${record.posterVote}】各 1 票。\n3. 刪除該筆投票紀錄並允許其重新投票。`,
         async () => {
           try {
             await fetch(DEFAULT_GAS_URL, {
