@@ -446,7 +446,7 @@
                 <i data-lucide="list" class="w-4 h-4"></i>
                 <span>投票歷史紀錄與裝置鎖定名冊</span>
               </h3>
-              <p class="text-[11px] text-wabi-muted mt-0.5">點選「個別解鎖」可同步解除該 Email 與其裝置指紋之鎖定並自雲端扣回票數。</p>
+              <p class="text-[11px] text-wabi-muted mt-0.5">點選「個別解鎖」可同步解除該 Email 與其裝置指紋之鎖定並自雲端扣回票數（MOB 為行動裝置跨瀏覽器指紋，PC 為桌面瀏覽器指紋）。</p>
             </div>
             
             <div class="flex items-center gap-2">
@@ -569,7 +569,7 @@
   <!-- =============================== -->
   <script>
     // Google Apps Script 部署網址
-    const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbyM7bsfjFei6jS4yfMsJK0mp3QGIOBFKXpMMFDeoICYeMCaKIAPbi8Hk8pqPgqMiMRf/exec";
+    const DEFAULT_GAS_URL = "https://script.google.com/macros/s/AKfycbzoswjLt8FeymCGsQhxJlMcNeCOjQeh1f311sho71hoqDabYY6-JNfQS_UZQmHCMVAF/exec";
 
     // 全域狀態
     const APP_STATE = {
@@ -597,36 +597,59 @@
     let pendingConfirmAction = null;
     let pendingModalCallback = null;
 
-    // 產生瀏覽器硬體與渲染指紋（取代鎖 IP，區分同內網下的不同電腦）
+    // 雙軌裝置指紋運算：
+    // 1. 手機/平板 (maxTouchPoints > 0)：採用跨瀏覽器硬體特徵指紋 (MOB-)，切換 Safari/Chrome/LINE 皆鎖定同一支手機
+    // 2. 桌面電腦 (maxTouchPoints === 0)：採用單一瀏覽器 + Canvas 渲染指紋 (PC-)，防止辦公室同批採購的公務機互相誤鎖
     function generateDeviceFingerprint() {
       try {
-        const canvas = document.createElement('canvas');
-        const ctx = canvas.getContext('2d');
-        ctx.textBaseline = 'top';
-        ctx.font = '14px "Arial"';
-        ctx.fillStyle = '#f60';
-        ctx.fillRect(125, 1, 62, 20);
-        ctx.fillStyle = '#069';
-        ctx.fillText('LeanSummit2026', 2, 15);
-        const canvasData = canvas.toDataURL();
+        const isMobileOrTablet = (navigator.maxTouchPoints && navigator.maxTouchPoints > 0) || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+        const w = Math.max(screen.width, screen.height);
+        const h = Math.min(screen.width, screen.height);
 
-        const rawFingerprint = [
-          navigator.userAgent,
-          navigator.language,
-          screen.width + 'x' + screen.height + 'x' + screen.colorDepth,
-          new Date().getTimezoneOffset(),
-          navigator.hardwareConcurrency || 'unknown',
-          canvasData.slice(-50)
-        ].join('|');
+        let signatureSource = '';
+        let prefix = '';
 
-        // 簡易雜湊運算產生 12 碼裝置識別碼
+        if (isMobileOrTablet) {
+          prefix = 'MOB-';
+          signatureSource = [
+            w + 'x' + h,
+            screen.colorDepth || '24',
+            navigator.hardwareConcurrency || 'unknown',
+            navigator.deviceMemory || 'unknown',
+            navigator.maxTouchPoints || '1',
+            new Date().getTimezoneOffset(),
+            (navigator.languages && navigator.languages[0]) || navigator.language
+          ].join('|');
+        } else {
+          prefix = 'PC-';
+          const canvas = document.createElement('canvas');
+          const ctx = canvas.getContext('2d');
+          ctx.textBaseline = 'top';
+          ctx.font = '14px "Arial"';
+          ctx.fillStyle = '#f60';
+          ctx.fillRect(125, 1, 62, 20);
+          ctx.fillStyle = '#069';
+          ctx.fillText('LeanSummit2026', 2, 15);
+          const canvasData = canvas.toDataURL();
+
+          signatureSource = [
+            navigator.userAgent,
+            navigator.language,
+            w + 'x' + h + 'x' + screen.colorDepth,
+            new Date().getTimezoneOffset(),
+            navigator.hardwareConcurrency || 'unknown',
+            canvasData.slice(-50)
+          ].join('|');
+        }
+
         let hash = 0;
-        for (let i = 0; i < rawFingerprint.length; i++) {
-          const char = rawFingerprint.charCodeAt(i);
+        for (let i = 0; i < signatureSource.length; i++) {
+          const char = signatureSource.charCodeAt(i);
           hash = ((hash << 5) - hash) + char;
           hash = hash & hash;
         }
-        const fp = 'DEV-' + Math.abs(hash).toString(16).toUpperCase().padStart(8, '0');
+
+        const fp = prefix + Math.abs(hash).toString(16).toUpperCase().padStart(8, '0');
         localStorage.setItem('lean_device_fp', fp);
         return fp;
       } catch (e) {
@@ -709,7 +732,6 @@
             item.votes = posterCounts[item.code] || 0;
           });
 
-          // 檢查此裝置指紋或輸入之 Email 是否已投過票
           const currentEmail = document.getElementById('voterEmail')?.value.trim().toLowerCase();
           const deviceRecord = APP_STATE.votedRecords.find(r => r.deviceId && r.deviceId === APP_STATE.deviceId);
           const emailRecord = currentEmail ? APP_STATE.votedRecords.find(r => r.email === currentEmail) : null;
@@ -860,7 +882,6 @@
 
       const val = emailInput.value.trim().toLowerCase();
 
-      // 若裝置本身已投過票，維持鎖定狀態
       const deviceRecord = APP_STATE.votedRecords.find(r => r.deviceId && r.deviceId === APP_STATE.deviceId);
       if (deviceRecord) {
         feedback.textContent = "✕ 此裝置已完成投票，無法更換其他信箱重複投票";
@@ -999,7 +1020,6 @@
         });
         const resData = await response.json();
         
-        // 若後端相似信箱演算法或裝置指紋攔截，顯示具體拒絕原因並中止
         if (resData && resData.status === 'error') {
           showModal('投票未通過驗證', resData.message || '系統偵測到異常投票行為，已自動攔截！', 'error');
           submitBtn.disabled = false;
